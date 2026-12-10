@@ -118,6 +118,17 @@ jupyter notebook main.ipynb
 
 Run the cells from top to bottom so that the transformed datasets and merged dataframe are created before the visualizations.
 
+### Interactive Dashboard
+
+Install the dashboard dependencies and start the Streamlit application:
+
+```powershell
+python -m pip install -r requirements.txt
+streamlit run app.py
+```
+
+The dashboard is available at `http://localhost:8501`.
+
 ---
 
 ## Notes and Limitations
