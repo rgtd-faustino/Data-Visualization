@@ -1,468 +1,539 @@
-from pathlib import Path
+"""Run with: python -m streamlit run app.py"""
 
-import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+# Importar as funções de preparação dos dados
+# e de criação das visualizações.
 
-
-BASE_DIR = Path(__file__).resolve().parent
-DATASETS_DIR = BASE_DIR / "Datasets"
+from helpers import (
+    load_data,
+    prepare_happiness_data,
+    calculate_happiness_trends,
+    create_happiness_map,
+    create_happiness_timeline,
+    prepare_data_Q2,
+    create_scatter_Q2
+)
 
 
 @st.cache_data
-def load_data() -> pd.DataFrame:
-    working_hours = pd.read_csv(
-        DATASETS_DIR
-        / "Horas de Trabalho (Our World in Data)"
-        / "annual-working-hours-per-worker.csv"
-    ).rename(columns={"Year": "year"})
-
-    happiness = pd.read_csv(
-        DATASETS_DIR
-        / "World Happiness Report (Kaggle)"
-        / "happy.csv",
-        sep=";",
-        decimal=",",
-    )
-    happiness["year"] = pd.to_datetime(
-        happiness["Data"], format="%d/%m/%Y", errors="coerce"
-    ).dt.year
-
-    gdp = pd.read_csv(
-        DATASETS_DIR
-        / "PIB per Capita (World Bank Open Data)"
-        / "API_NY.GDP.PCAP.CD_DS2_en_csv_v2_468810.csv",
-        skiprows=4,
-    )
-    year_columns = [column for column in gdp.columns if str(column).isdigit()]
-    gdp = gdp.melt(
-        id_vars=[
-            "Country Name",
-            "Country Code",
-            "Indicator Name",
-            "Indicator Code",
-        ],
-        value_vars=year_columns,
-        var_name="year",
-        value_name="gdp_per_capita",
-    )
-    gdp["year"] = pd.to_numeric(gdp["year"], errors="coerce").astype("Int64")
-
-    combined = happiness.merge(
-        working_hours,
-        left_on=["Country name", "year"],
-        right_on=["Entity", "year"],
-        how="inner",
-    )
-    combined = combined.merge(
-        gdp[["Country Name", "year", "gdp_per_capita"]],
-        left_on=["Country name", "year"],
-        right_on=["Country Name", "year"],
-        how="inner",
-    )
-
-    numeric_columns = [
-        "Ladder score",
-        "Working hours per worker",
-        "gdp_per_capita",
-    ]
-    combined[numeric_columns] = combined[numeric_columns].apply(
-        pd.to_numeric, errors="coerce"
-    )
-    combined = combined.dropna(subset=numeric_columns)
-    combined = combined[
-        (combined["Ladder score"] > 0)
-        & (combined["Working hours per worker"] > 0)
-        & (combined["gdp_per_capita"] > 0)
-    ].copy()
-
-    country_gdp = (
-        combined.groupby("Country name", as_index=False)["gdp_per_capita"]
-        .median()
-        .rename(columns={"gdp_per_capita": "median_gdp"})
-    )
-    country_gdp["GDP_group"] = pd.qcut(
-        country_gdp["median_gdp"].rank(method="first"),
-        q=3,
-        labels=["Low GDP", "Middle GDP", "High GDP"],
-    )
-    combined = combined.merge(
-        country_gdp[["Country name", "GDP_group", "median_gdp"]],
-        on="Country name",
-        how="left",
-    )
-
-    combined["year"] = combined["year"].astype(int)
-    combined["Region"] = combined["World region according to OWID"].fillna("Other")
-    return combined
+def cached_data():
+    return load_data()
 
 
 st.set_page_config(
-    page_title="Global Wellbeing Dashboard",
-    page_icon="🌍",
-    layout="wide",
+    page_title="Trabalhar mais, ser mais feliz?",
+    layout="wide"
 )
 
-st.markdown(
-    """
-    <style>
-    .block-container {padding-top: 1.5rem; padding-bottom: 2rem;}
-    [data-testid="stMetric"] {
-        background: #FFFFFF;
-        border: 1px solid #E8EDF3;
-        border-radius: 12px;
-        padding: 16px;
-        box-shadow: 0 2px 10px rgba(34, 52, 84, 0.04);
-    }
-    [data-testid="stMetricLabel"] {color: #667085;}
-    [data-testid="stMetricValue"] {color: #1D3557;}
-    .section-caption {color: #667085; font-size: 0.86rem; margin-bottom: 0.3rem;}
-    </style>
-    """,
-    unsafe_allow_html=True,
+(
+    happiness,
+    working_hours,
+    gdp_per_capita,
+    combined_datasets
+) = cached_data()
+
+
+# ========================================
+# Preparação dos dados comuns
+# ========================================
+
+# Utilizar apenas o dataset da felicidade. Obter também os anos e as opções de seleção dos países.
+
+@st.cache_data
+def cached_happiness_data(happiness):
+    return prepare_happiness_data(happiness)
+
+
+happiness_data, happiness_years, global_country_options = (
+    cached_happiness_data(happiness)
 )
 
-combined = load_data()
+# ========================================
+# Controlos globais do dashboard
+# ========================================
 
-if combined.empty:
-    st.error("No matching records were found across the three datasets.")
-    st.stop()
+# Repor os controlos globais para os valores iniciais.
+def reset_global_selection():
+
+    st.session_state["global_continent"] = "Todos os continentes"
+    st.session_state["global_countries"] = []
+
+
+# Limpar os países selecionados quando o continente muda.
+def clear_global_countries():
+
+    st.session_state["global_countries"] = []
+
 
 with st.sidebar:
-    st.title("Data controls")
-    st.caption("Explore the relationship between happiness, income, and working time.")
 
-    year_options = sorted(combined["year"].unique())
-    selected_year = st.selectbox(
-        "Analysis year",
-        options=year_options,
-        index=len(year_options) - 1,
+    st.header("Controlos globais")
+
+    st.caption(
+        "Selecione os países que pretende comparar "
+        "nas diferentes visualizações."
     )
-    regions = sorted(combined["Region"].dropna().unique())
-    selected_regions = st.multiselect(
-        "Regions",
-        options=regions,
-        default=regions,
-    )
-    selected_country = st.selectbox(
-        "Country time-series",
-        options=sorted(combined["Country name"].unique()),
-        index=(
-            sorted(combined["Country name"].unique()).index("Portugal")
-            if "Portugal" in combined["Country name"].unique()
-            else 0
+
+    # ----------------------------------------
+    # Selecionar o continente
+    # ----------------------------------------
+
+    selected_continent = st.selectbox(
+
+        # Designação do controlo.
+        "Continente",
+
+        # Permitir selecionar todos os continentes
+        # ou um continente específico.
+        options=[
+            "Todos os continentes"
+        ] + sorted(
+            global_country_options["Continent"].unique().tolist()
         ),
+
+        # Selecionar inicialmente todos os continentes.
+        index=0,
+
+        # Identificador único do controlo.
+        key="global_continent",
+
+        # Limpar a seleção anterior quando o continente muda.
+        on_change=clear_global_countries
+    )
+
+
+    # ----------------------------------------
+    # Filtrar as opções dos países
+    # ----------------------------------------
+
+    # Se todos os continentes estiverem selecionados,
+    # manter a lista completa dos países.
+
+    if selected_continent == "Todos os continentes":
+
+        filtered_countries = global_country_options.copy()
+
+    else:
+
+        # Manter apenas os países do continente selecionado.
+
+        filtered_countries = global_country_options[
+            global_country_options["Continent"] == selected_continent
+        ].copy()
+
+
+    # Criar uma lista dos códigos de país disponíveis.
+    # Os códigos são utilizados internamente para a seleção.
+
+    country_codes = filtered_countries["Code"].tolist()
+
+
+    # Criar um dicionário para apresentar os nomes dos países
+    # em vez dos códigos no controlo de seleção.
+
+    country_names = (
+        filtered_countries
+        .set_index("Code")["Country name"]
+        .to_dict()
+    )
+
+
+    # ----------------------------------------
+    # Selecionar vários países
+    # ----------------------------------------
+
+    selected_countries = st.multiselect(
+
+        # Designação do controlo.
+        "Países",
+
+        # Utilizar os códigos como valores internos.
+        options=country_codes,
+
+        # Apresentar os nomes dos países ao utilizador.
+        format_func=lambda code: country_names.get(code, code),
+
+        # Identificador utilizado para guardar a seleção.
+        key="global_countries",
+
+        # Texto apresentado quando não existem seleções.
+        placeholder="Selecione um ou mais países"
+    )
+
+
+    # ----------------------------------------
+    # Repor a seleção global
+    # ----------------------------------------
+
+    st.button(
+        "Repor seleção",
+        key="reset_global_selection",
+        on_click=reset_global_selection,
+        width="stretch"
+    )
+
+    # Apresentar o número de países selecionados.
+
+    st.caption(
+        f"{len(selected_countries)} países selecionados."
     )
 
     st.divider()
-    st.markdown("**Data coverage**")
+
+    # Explicar o efeito da seleção nas visualizações.
+
     st.caption(
-        f"{combined['Country name'].nunique()} countries · "
-        f"{combined['year'].min()}–{combined['year'].max()}"
+        "A seleção permite destacar os países sem alterar "
+        "a população utilizada nas análises globais."
     )
 
-filtered = combined[
-    combined["Region"].isin(selected_regions)
-].copy()
-year_data = filtered[filtered["year"] == selected_year].copy()
 
-st.title("Global Wellbeing Dashboard")
-st.markdown(
-    '<div class="section-caption">Happiness, GDP per capita and annual working hours</div>',
-    unsafe_allow_html=True,
+
+# Page title
+st.title("Trabalhar mais, ser mais feliz?")
+
+st.caption(
+    "Felicidade, riqueza e horas de trabalho "
+    "nos países do mundo entre 2011 e 2023"
 )
 
-if year_data.empty:
-    st.warning("No records are available for this year and region selection.")
-    st.stop()
+# ========================================
+# Navegação entre as questões de investigação
+# ========================================
 
-top_country = year_data.sort_values("Ladder score", ascending=False).iloc[0]
-bottom_country = year_data.sort_values("Ladder score", ascending=True).iloc[0]
+tab_Q1, tab_Q2, tab_Q3, tab_Q4, tab_Q5 = st.tabs([
+    "Q1 — Padrões geográficos",
+    "Q2 — Riqueza e felicidade",
+    "Q3 — Trabalho e felicidade",
+    "Q4 — Perfis de países",
+    "Q5 — Portugal em perspetiva"
+])
 
-kpi1, kpi2, kpi3, kpi4 = st.columns(4)
-kpi1.metric("Average happiness", f"{year_data['Ladder score'].mean():.2f}/10")
-kpi2.metric(
-    "Highest score",
-    top_country["Country name"],
-    f"{top_country['Ladder score']:.2f}",
-)
-kpi3.metric(
-    "Average GDP per capita",
-    f"${year_data['gdp_per_capita'].mean():,.0f}",
-)
-kpi4.metric(
-    "Average annual hours",
-    f"{year_data['Working hours per worker'].mean():,.0f}",
-)
 
-overview_tab, relationship_tab, trends_tab = st.tabs(
-    ["Overview", "Relationships", "Country trends"]
-)
 
-with overview_tab:
-    left, right = st.columns([1.55, 1])
+# ============================================================
+# Q1 — Padrões geográficos e temporais da felicidade
+# ============================================================
+with tab_Q1:
 
-    with left:
-        st.subheader("Global happiness")
-        map_fig = px.choropleth(
-            year_data,
-            locations="Country name",
-            locationmode="country names",
-            color="Ladder score",
-            hover_name="Country name",
-            hover_data={
-                "Ladder score": ":.2f",
-                "gdp_per_capita": "$,.0f",
-                "Working hours per worker": ":,.0f",
-                "Region": True,
-            },
-            color_continuous_scale=[
-                [0.0, "#DCEAF7"],
-                [0.5, "#73A6D8"],
-                [1.0, "#1D3557"],
-            ],
-            range_color=[0, 10],
-            labels={"Ladder score": "Ladder score"},
-        )
-        map_fig.update_layout(
-            height=480,
-            margin=dict(l=0, r=0, t=20, b=0),
-            coloraxis_colorbar=dict(title="Score", ticksuffix="/10"),
-        )
-        map_fig.update_geos(showocean=True, oceancolor="#F6F8FB")
-        st.plotly_chart(map_fig, width="stretch")
+    st.divider()
 
-    with right:
-        st.subheader("Highest and lowest")
-        ranking = year_data.sort_values("Ladder score", ascending=True).tail(10)
-        rank_fig = px.bar(
-            ranking,
-            x="Ladder score",
-            y="Country name",
-            orientation="h",
-            color="Ladder score",
-            color_continuous_scale=["#A9C7E8", "#1D3557"],
-            range_color=[0, 10],
-            text="Ladder score",
-        )
-        rank_fig.update_traces(
-            texttemplate="%{text:.2f}",
-            textposition="outside",
-            cliponaxis=False,
-        )
-        rank_fig.update_layout(
-            height=480,
-            margin=dict(l=0, r=20, t=20, b=20),
-            xaxis=dict(range=[0, 10], title="Ladder score"),
-            yaxis=dict(title=None),
-            coloraxis_showscale=False,
-        )
-        st.plotly_chart(rank_fig, width="stretch")
-
-    st.subheader("Country summary")
-    summary = year_data[
-        [
-            "Country name",
-            "Region",
-            "Ladder score",
-            "gdp_per_capita",
-            "Working hours per worker",
-            "GDP_group",
-        ]
-    ].sort_values("Ladder score", ascending=False)
-    summary.columns = [
-        "Country",
-        "Region",
-        "Happiness",
-        "GDP per capita",
-        "Annual working hours",
-        "GDP group",
-    ]
-    st.dataframe(
-        summary,
-        width="stretch",
-        hide_index=True,
-        column_config={
-            "Happiness": st.column_config.NumberColumn(format="%.2f"),
-            "GDP per capita": st.column_config.NumberColumn(format="$%,.0f"),
-            "Annual working hours": st.column_config.NumberColumn(format="%,.0f"),
-        },
+    st.header(
+        "Q1 — Padrões geográficos e temporais da felicidade"
     )
 
-with relationship_tab:
-    scatter1, scatter2 = st.columns(2)
+    # Apresentar a pergunta de investigação original do notebook.
 
-    with scatter1:
-        st.subheader("Income and happiness")
-        income_fig = px.scatter(
-            year_data,
-            x="gdp_per_capita",
-            y="Ladder score",
-            color="GDP_group",
-            hover_name="Country name",
-            hover_data={
-                "gdp_per_capita": "$,.0f",
-                "Ladder score": ":.2f",
-                "Working hours per worker": ":,.0f",
-            },
-            log_x=True,
-            trendline="lowess",
-            trendline_scope="overall",
-            trendline_color_override="#1D3557",
-            category_orders={
-                "GDP_group": ["Low GDP", "Middle GDP", "High GDP"]
-            },
-            color_discrete_map={
-                "Low GDP": "#A7C7E7",
-                "Middle GDP": "#6698C7",
-                "High GDP": "#1D3557",
-            },
+    st.markdown(
+        "**As alterações nos níveis de felicidade apresentam "
+        "padrões de agrupamento geográfico, e os países da "
+        "mesma região apresentam padrões temporais semelhantes?**"
+    )
+
+    # Explicar o objetivo das duas vistas complementares.
+
+    st.caption(
+        "Explore a distribuição geográfica das tendências "
+        "da felicidade e compare a evolução temporal "
+        "dos países selecionados."
+    )
+
+
+
+    # ----------------------------------------
+    # Controlos interativos da Q1
+    # ----------------------------------------
+
+    # ----------------------------------------
+    # Selecionar o intervalo temporal
+    # ----------------------------------------
+
+    period_Q1 = st.select_slider(
+
+        # Designação do controlo.
+        "Período de análise",
+
+        # Utilizar apenas os anos disponíveis no dataset.
+        options=happiness_years,
+
+        # Selecionar inicialmente todo o período.
+        value=(
+            min(happiness_years),
+            max(happiness_years)
+        ),
+
+        # Identificador único do controlo.
+        key="q1_period"
+    )
+
+    # Separar os limites do intervalo temporal.
+
+    start_year_Q1, end_year_Q1 = period_Q1
+
+    # ----------------------------------------
+    # Calcular as tendências da felicidade
+    # ----------------------------------------
+
+    # Calcular as tendências de todos os países
+    # com dados suficientes no período selecionado.
+    #
+    # O continente e os países selecionados não limitam
+    # a população do mapa, que mantém o contexto mundial.
+
+
+    @st.cache_data
+    def cached_trends_Q1(happiness_data, start_year, end_year):
+        return calculate_happiness_trends(
+            happiness_data,
+            start_year,
+            end_year
         )
-        income_fig.update_layout(
-            height=420,
-            margin=dict(l=0, r=10, t=20, b=0),
-            yaxis=dict(range=[0, 10], title="Happiness ladder score"),
-            xaxis=dict(title="GDP per capita (log scale)"),
-            legend=dict(orientation="h", y=-0.18),
+
+
+    trends_Q1 = cached_trends_Q1(
+        happiness_data,
+        start_year_Q1,
+        end_year_Q1
+    )
+
+
+    # Validar a existência de tendências
+
+    if trends_Q1.empty:
+
+        # acontece se o período for tão curto que nenhum país passa a regra dos 70% e dos 3 anos
+
+        st.warning(
+            "Dados insuficientes para o período selecionado. "
         )
-        st.plotly_chart(income_fig, width="stretch")
 
-    with scatter2:
-        st.subheader("Working hours and happiness")
-        hours_fig = px.scatter(
-            year_data,
-            x="Working hours per worker",
-            y="Ladder score",
-            color="GDP_group",
-            size="gdp_per_capita",
-            size_max=18,
-            hover_name="Country name",
-            hover_data={
-                "gdp_per_capita": "$,.0f",
-                "Ladder score": ":.2f",
-                "Working hours per worker": ":,.0f",
-            },
-            category_orders={
-                "GDP_group": ["Low GDP", "Middle GDP", "High GDP"]
-            },
-            color_discrete_map={
-                "Low GDP": "#A7C7E7",
-                "Middle GDP": "#6698C7",
-                "High GDP": "#1D3557",
-            },
-        )
-        hours_fig.update_layout(
-            height=420,
-            margin=dict(l=0, r=10, t=20, b=0),
-            yaxis=dict(range=[0, 10], title="Happiness ladder score"),
-            xaxis=dict(title="Annual working hours per worker"),
-            legend=dict(orientation="h", y=-0.18),
-        )
-        st.plotly_chart(hours_fig, width="stretch")
-
-    correlation_columns = st.columns(3)
-    for column, label in zip(
-        correlation_columns,
-        ["Low GDP", "Middle GDP", "High GDP"],
-    ):
-        subset = year_data[year_data["GDP_group"] == label]
-        if len(subset) >= 2:
-            correlation = subset[
-                "Working hours per worker"
-            ].corr(subset["Ladder score"])
-            column.metric(
-                f"{label} correlation",
-                f"r = {correlation:.2f}",
-                f"{len(subset)} countries",
-            )
-        else:
-            column.metric(f"{label} correlation", "N/A")
-
-with trends_tab:
-    country_data = filtered[
-        filtered["Country name"] == selected_country
-    ].sort_values("year")
-
-    if country_data.empty:
-        st.info("The selected country is not available in the merged dataset.")
     else:
-        global_average = (
-            filtered.groupby("year", as_index=False)
-            .agg(
-                average_happiness=("Ladder score", "mean"),
-                average_gdp=("gdp_per_capita", "mean"),
-                average_hours=("Working hours per worker", "mean"),
+
+        # só ficam os países selecionados que têm tendência neste período, assim o mapa e o gráfico de linhas mostram sempre os mesmos países
+
+        selected_codes_Q1 = [
+            code for code in selected_countries
+            if code in trends_Q1["Code"].values
+        ]
+
+        # Identificar os países excluídos devido à cobertura temporal insuficiente.
+
+        excluded_codes_Q1 = set(selected_countries) - set(selected_codes_Q1)
+
+        # Informar o utilizador sobre os países excluídos.
+
+        if excluded_codes_Q1:
+
+            st.warning(
+                "Países com observações insuficientes: "
+                + ", ".join(
+                    country_names.get(code, code)
+                    for code in sorted(excluded_codes_Q1)
+                )
             )
+
+
+        # Vista espacial
+
+        # Criar o mapa com as tendências calculadas
+        # e destacar os países selecionados.
+
+        # Apresentar o mapa no dashboard.
+
+        st.plotly_chart(
+
+            create_happiness_map(
+                trends_Q1,
+                start_year_Q1,
+                end_year_Q1,
+                selected_codes_Q1
+            ),
+
+            # Ajustar à largura disponível.
+            width="stretch",
+
+            # Identificador único da visualização.
+            key="q1_map"
         )
 
-        metric = st.selectbox(
-            "Trend metric",
-            ["Happiness ladder score", "GDP per capita", "Working hours"],
-        )
-        metric_map = {
-            "Happiness ladder score": (
-                "Ladder score",
-                "average_happiness",
-                "Happiness ladder score",
-            ),
-            "GDP per capita": (
-                "gdp_per_capita",
-                "average_gdp",
-                "GDP per capita (current US$)",
-            ),
-            "Working hours": (
-                "Working hours per worker",
-                "average_hours",
-                "Annual working hours per worker",
-            ),
-        }
-        country_column, average_column, y_title = metric_map[metric]
+        # Apresentar informação sobre a população analisada
+        # e a interpretação da escala cromática.
 
-        trend_fig = go.Figure()
-        trend_fig.add_trace(
-            go.Scatter(
-                x=country_data["year"],
-                y=country_data[country_column],
-                mode="lines+markers",
-                name=selected_country,
-                line=dict(color="#1D3557", width=3),
-            )
+        st.caption(
+            f"{len(trends_Q1)} países com tendência calculada. "
+            "Vermelho representa uma tendência decrescente, "
+            "azul representa uma tendência crescente e "
+            "cinzento representa áreas sem tendência calculada. "
+            "A escala cromática ajusta-se ao período selecionado."
         )
-        trend_fig.add_trace(
-            go.Scatter(
-                x=global_average["year"],
-                y=global_average[average_column],
-                mode="lines+markers",
-                name="Global average",
-                line=dict(color="#A7C7E7", width=2, dash="dash"),
-            )
-        )
-        trend_fig.update_layout(
-            height=470,
-            margin=dict(l=0, r=10, t=20, b=20),
-            xaxis=dict(title="Year", dtick=1),
-            yaxis=dict(title=y_title),
-            legend=dict(orientation="h", y=1.02),
-            hovermode="x unified",
-        )
-        st.plotly_chart(trend_fig, width="stretch")
 
-        latest_country = country_data[country_data["year"] == country_data["year"].max()]
-        if not latest_country.empty:
-            row = latest_country.iloc[0]
-            trend1, trend2, trend3 = st.columns(3)
-            trend1.metric(
-                "Latest happiness",
-                f"{row['Ladder score']:.2f}",
-                f"{row['year']}·{selected_country}",
+
+        # Vista temporal
+
+        # Criar o gráfico temporal apenas quando existem
+        # países selecionados com dados suficientes.
+
+        if selected_codes_Q1:
+
+            # Apresentar o gráfico temporal.
+
+            st.plotly_chart(
+
+                create_happiness_timeline(
+                    happiness_data,
+                    start_year_Q1,
+                    end_year_Q1,
+                    selected_codes_Q1
+                ),
+
+                # Ajustar à largura disponível.
+                width="stretch",
+
+                # Identificador único da visualização.
+                key="q1_timeline"
             )
-            trend2.metric(
-                "Latest GDP per capita",
-                f"${row['gdp_per_capita']:,.0f}",
+
+            # Explicar as falhas e o cálculo da média.
+
+            st.caption(
+                "As falhas nas linhas representam anos sem dados. "
+                "A média dos países selecionados é calculada "
+                "apenas nos anos em que todos possuem observações."
             )
-            trend3.metric(
-                "Latest annual hours",
-                f"{row['Working hours per worker']:,.0f}",
+
+        else:
+
+            # Orientar o utilizador quando ainda não existe
+            # uma seleção válida de países.
+
+            st.info(
+                "Selecione um ou mais países para investigar "
+                "os seus padrões temporais."
             )
+
+# ============================================================
+# Q2 — Relação entre o PIB per capita e a felicidade
+# ============================================================
+with tab_Q2:
+
+    st.divider()
+
+    st.header(
+        "Q2 — Relação entre o PIB per capita e a felicidade"
+    )
+
+    # Apresentar a pergunta de investigação original do notebook.
+
+    st.markdown(
+        "**Os países mais ricos são mais felizes? "
+        "Existe um nível de PIB per capita a partir do qual "
+        "o aumento da riqueza deixa de estar associado a "
+        "um aumento significativo da felicidade?**"
+    )
+
+    st.caption(
+        "Explore a relação entre o PIB per capita e a felicidade "
+        "e observe um possível padrão de retornos decrescentes."
+    )
+
+
+    # ----------------------------------------
+    # Preparar os dados da Q2
+    # ----------------------------------------
+
+    # Guardar em cache os dados preparados para a Q2.
+
+    @st.cache_data
+    def cached_data_Q2(happiness, gdp_per_capita):
+        return prepare_data_Q2(
+            happiness,
+            gdp_per_capita
+        )
+
+
+    valid_data_Q2 = cached_data_Q2(
+        happiness,
+        gdp_per_capita
+    )
+
+
+    # ----------------------------------------
+    # Controlos interativos da Q2
+    # ----------------------------------------
+
+    # Obter os anos com dados válidos da felicidade e do PIB.
+
+    years_Q2 = sorted(
+        valid_data_Q2["year"].unique()
+    )
+
+    # Selecionar o ano de análise.
+
+    year_Q2 = st.selectbox(
+
+        # Designação do controlo.
+        "Ano de análise",
+
+        # Utilizar apenas os anos disponíveis.
+        options=years_Q2,
+
+        # Selecionar inicialmente o ano mais recente.
+        index=len(years_Q2) - 1,
+
+        # Identificador único do controlo.
+        key="q2_year"
+    )
+
+    # ----------------------------------------
+    # Apresentar o gráfico de dispersão
+    # ----------------------------------------
+
+    # Selecionar os dados do ano escolhido.
+
+    year_data_Q2 = valid_data_Q2[
+        valid_data_Q2["year"] == year_Q2
+    ]
+
+    if year_data_Q2.empty:
+
+        st.warning(
+            "Não existem dados válidos para o ano selecionado."
+        )
+
+    else:
+
+        st.plotly_chart(
+
+            create_scatter_Q2(
+                valid_data_Q2,
+                year_Q2,
+                selected_countries
+            ),
+
+            # Ajustar à largura disponível.
+            width="stretch",
+
+            # Identificador único da visualização.
+            key="q2_scatter"
+        )
+
+        st.caption(
+            f"{year_data_Q2['Code'].nunique()} países analisados em {year_Q2}. "
+            "A curva LOWESS representa a tendência global. "
+            "Os países selecionados são destacados a verde."
+        )
+
+
+
+
+
+
+
+
+
+
+
+
