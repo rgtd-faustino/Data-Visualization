@@ -45,12 +45,24 @@ ZIP copies and World Bank metadata files are also retained in `Datasets/`.
 2. Rename and normalize year columns.
 3. Extract the happiness year from the full date.
 4. Reshape the World Bank file from one column per year to year and value columns.
-5. Merge the datasets by country name and year using an inner join.
+5. Normalize country names where needed and merge the datasets by country code and year using an inner join.
 6. Remove missing or invalid values where a specific analysis requires it.
 7. Divide countries into low, middle, and high GDP groups using median GDP and `pandas.qcut`.
 8. Build summary tables and visualizations.
 
-The merged dataset uses country names as the main join key. Because the merge is an inner join, only matching country-year observations remain. The working-hours dataset ends in 2023, so 2024 and 2025 observations are excluded from the combined analysis.
+The merged dataset uses ISO country codes rather than names as join keys, so alternate country-name spellings do not create duplicate countries. Because the merge is an inner join, only matching country-year observations remain. The working-hours dataset ends in 2023, so the combined Q3–Q5 analyses end in 2023; Q1 uses happiness observations through 2024.
+
+---
+
+## Interactive Dashboard
+
+Run the Streamlit dashboard with:
+
+```bash
+streamlit run app.py
+```
+
+The dashboard includes the Q1 happiness map and trends (2011–2024), the Q2 GDP-versus-happiness scatter plot, and the Q3–Q5 analyses from the notebook. The notebook and dashboard share Q3–Q5 preparation and analysis functions in `helpers.py`; only their plotting layers differ. The global country selection highlights countries across the applicable plots. Q4 uses four clusters so that the group labels remain consistent.
 
 ---
 
@@ -59,9 +71,9 @@ The merged dataset uses country names as the main join key. Because the merge is
 - Top-10 happiest countries bar chart
 - Animated world choropleth for happiness by year
 - GDP per capita versus happiness scatter plot with a LOWESS trend line
-- Three-panel working-hours versus happiness plot grouped by GDP tier
-- GDP-group comparison for the latest available year
-- Portugal-versus-average line charts for happiness, GDP, and working hours
+- Working-hours versus happiness plots by GDP group and partial correlation
+- Country clustering, cluster profiles, and summary table
+- Portugal-versus-Spain, Europe, and world trends and slope graphs
 - Tables summarizing descriptive statistics and country-level aggregates
 
 ---

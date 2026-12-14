@@ -3,3 +3,5 @@ pandas>=2.2
 plotly>=6.0
 streamlit>=1.45
 statsmodels>=0.14
+country-converter>=1.3
+scikit-learn>=1.5

@@ -7,7 +7,10 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 import country_converter as coco
+from sklearn.cluster import KMeans
+from sklearn.preprocessing import StandardScaler
 
 
 # Definir o diretório base do projeto e o diretório dos datasets
@@ -125,6 +128,10 @@ def load_data():
         format="%d/%m/%Y"
     ).dt.year
 
+    happiness_copy["Country name"] = happiness_copy[
+        "Country name"
+    ].replace({"Macedonia": "North Macedonia"})
+
     # Transformar o dataset do PIB per capita do formato
     # largo para o formato longo, de modo a obter uma
     # linha por país e por ano
@@ -223,7 +230,7 @@ def load_data():
         "State of Palestine": "PSE",
         "Taiwan Province of China": "TWN",
         "Türkiye": "TUR",
-        "Macedonia": "MKD",
+        "North Macedonia": "MKD",
         "Puerto Rico": "PRI",
         "Somalia": "SOM",
         "Swaziland": "SWZ"
@@ -343,9 +350,9 @@ def prepare_happiness_data(happiness):
         ["Country name", "Code", "year", "Ladder score"]
     ].dropna().copy()
 
-    # Limitar o período de análise a 2011–2023, garantindo a coerência temporal entre as questões Q1 a Q5.
+    # A Q1 inclui 2024, o último ano disponível no dataset da felicidade.
     df_Q1 = df_Q1[
-        df_Q1["year"].between(2011, 2023)
+        df_Q1["year"].between(2011, 2024)
     ].copy()
 
     # ordenado por país e ano, o iloc[-1] mais abaixo precisa disto para apanhar sempre o nome do ano mais recente
@@ -803,7 +810,7 @@ def create_happiness_timeline(
 def prepare_data_Q2(happiness, gdp_per_capita):
     """
     Preparar os dados da felicidade e do PIB per capita
-    para a análise da Q2 em 2023.
+    para a análise da Q2 entre 2011 e 2023.
     """
 
     # a Q2 só precisa da felicidade e do PIB, por isso não usa o combined_datasets, que também exige as horas de trabalho e deixava de fora países
@@ -824,7 +831,7 @@ def prepare_data_Q2(happiness, gdp_per_capita):
         validate="one_to_one"
     )
 
-    # 2023 como na Q3 e na Q4 (o último ano com horas de trabalho), mesmo que a felicidade e o PIB tenham dados de 2024
+    # Limitar a análise ao período comum com os dados das horas de trabalho.
 
     valid_data_Q2 = df_Q2[
         df_Q2["year"].between(2011, 2023)
@@ -876,7 +883,7 @@ def create_scatter_Q2(valid_data_Q2, year, countries=()):
             "Ladder score": "Pontuação de felicidade"
         },
 
-        title="Relação entre o PIB per capita e a felicidade ({year})"
+        title=f"Relação entre o PIB per capita e a felicidade ({year})"
     )
 
     # Identificar os países selecionados nos controlos globais.
@@ -929,6 +936,773 @@ def create_scatter_Q2(valid_data_Q2, year, countries=()):
     return fig
 
 
+# ============================================================
+# Q3 — Horas de trabalho e felicidade
+# ============================================================
+
+Q3_GROUP_ORDER = ["PIB baixo", "PIB médio", "PIB alto"]
+Q4_PROFILE_COLUMNS = [
+    "log_gdp_norm",
+    "working_hours_norm",
+    "ladder_score_norm"
+]
 
 
+def prepare_data_Q3(combined_datasets):
+    """Preparar os dados comuns às análises Q3 e Q4."""
+    columns = [
+        "Country name",
+        "Code",
+        "year",
+        "Working hours per worker",
+        "Ladder score",
+        "gdp_per_capita"
+    ]
+    valid_data = combined_datasets[columns].dropna().copy()
+    valid_data = valid_data[
+        (valid_data["Working hours per worker"] > 0)
+        & (valid_data["Ladder score"] > 0)
+        & (valid_data["gdp_per_capita"] > 0)
+    ].copy()
+    valid_data["log_gdp"] = np.log10(valid_data["gdp_per_capita"])
 
+    country_gdp = (
+        valid_data.groupby("Country name")["gdp_per_capita"]
+        .median()
+        .reset_index()
+    )
+    if len(country_gdp) < len(Q3_GROUP_ORDER):
+        raise ValueError("A Q3 precisa de pelo menos três países válidos.")
+    country_gdp["GDP_group"] = pd.qcut(
+        country_gdp["gdp_per_capita"],
+        q=3,
+        labels=Q3_GROUP_ORDER
+    )
+    valid_data = valid_data.merge(
+        country_gdp[["Country name", "GDP_group"]],
+        on="Country name",
+        validate="many_to_one"
+    )
+    return valid_data
+
+
+def calculate_q3_partial_correlation(data):
+    if len(data) < 2:
+        raise ValueError("São necessários pelo menos dois países para calcular a correlação.")
+    log_gdp = data["log_gdp"]
+    happiness_fit = np.polyfit(log_gdp, data["Ladder score"], 1)
+    hours_fit = np.polyfit(log_gdp, data["Working hours per worker"], 1)
+    happiness_residuals = data["Ladder score"] - np.polyval(
+        happiness_fit, log_gdp
+    )
+    hours_residuals = data["Working hours per worker"] - np.polyval(
+        hours_fit, log_gdp
+    )
+    r_partial = hours_residuals.corr(happiness_residuals)
+    return hours_residuals, happiness_residuals, r_partial
+
+
+def create_scatter_Q3(valid_data_Q3, year, countries=()):
+    data = valid_data_Q3[valid_data_Q3["year"] == year]
+    r = data["Working hours per worker"].corr(data["Ladder score"])
+    fig = px.scatter(
+        data,
+        x="Working hours per worker",
+        y="Ladder score",
+        color="log_gdp",
+        color_continuous_scale="Blues",
+        hover_name="Country name",
+        hover_data={"gdp_per_capita": ":,.0f", "log_gdp": False},
+        labels={
+            "Working hours per worker": "Horas de trabalho por trabalhador (horas/ano)",
+            "Ladder score": "Pontuação de felicidade (0 a 10)",
+            "log_gdp": "log10 do PIB per capita",
+            "gdp_per_capita": "PIB per capita (US$)"
+        },
+        title=(
+            f"Horas de trabalho e felicidade em {year} "
+            f"(r = {r:.3f})"
+        )
+    )
+    highlighted = data[data["Code"].isin(countries)]
+    if not highlighted.empty:
+        fig.add_trace(go.Scatter(
+            x=highlighted["Working hours per worker"],
+            y=highlighted["Ladder score"],
+            mode="markers",
+            text=highlighted["Country name"],
+            name="Países selecionados",
+            marker=dict(color="#00E600", size=12, line=dict(color="black", width=1)),
+            hovertemplate=(
+                "<b>%{text}</b><br>Horas: %{x:,.0f}<br>"
+                "Felicidade: %{y:.2f}<extra></extra>"
+            )
+        ))
+    fig.update_yaxes(range=[0, 10])
+    fig.update_layout(height=500)
+    return fig
+
+
+def create_scatter_Q3_groups(valid_data_Q3, year, countries=()):
+    data = valid_data_Q3[valid_data_Q3["year"] == year]
+    fig = make_subplots(
+        rows=1,
+        cols=3,
+        subplot_titles=Q3_GROUP_ORDER,
+        shared_xaxes=True,
+        shared_yaxes=True
+    )
+    for column, group_name in enumerate(Q3_GROUP_ORDER, start=1):
+        group_data = data[data["GDP_group"] == group_name]
+        r = group_data["Working hours per worker"].corr(
+            group_data["Ladder score"]
+        )
+        fig.add_trace(go.Scatter(
+            x=group_data["Working hours per worker"],
+            y=group_data["Ladder score"],
+            mode="markers",
+            text=group_data["Country name"],
+            name=group_name,
+            showlegend=False,
+            marker=dict(color="#4C78A8", size=8, opacity=0.8),
+            hovertemplate=(
+                "<b>%{text}</b><br>Horas: %{x:,.0f}<br>"
+                "Felicidade: %{y:.2f}<extra></extra>"
+            )
+        ), row=1, col=column)
+        highlighted = group_data[group_data["Code"].isin(countries)]
+        if not highlighted.empty:
+            fig.add_trace(go.Scatter(
+                x=highlighted["Working hours per worker"],
+                y=highlighted["Ladder score"],
+                mode="markers",
+                text=highlighted["Country name"],
+                name="Países selecionados",
+                showlegend=(column == 1),
+                marker=dict(
+                    color="#00E600",
+                    size=12,
+                    line=dict(color="black", width=1)
+                ),
+                hovertemplate=(
+                    "<b>%{text}</b><br>Horas: %{x:,.0f}<br>"
+                    "Felicidade: %{y:.2f}<extra></extra>"
+                )
+            ), row=1, col=column)
+        fig.layout.annotations[column - 1].text = (
+            f"{group_name}: {len(group_data)} países, r = {r:.3f}"
+        )
+    fig.update_xaxes(title_text="Horas de trabalho por trabalhador (horas/ano)")
+    fig.update_yaxes(title_text="Pontuação de felicidade (0 a 10)", range=[0, 10])
+    fig.update_layout(
+        title=f"Horas de trabalho e felicidade por grupo de PIB em {year}",
+        height=500
+    )
+    return fig
+
+
+def create_partial_correlation_Q3(valid_data_Q3, year, countries=()):
+    data = valid_data_Q3[
+        valid_data_Q3["year"] == year
+    ].copy()
+    hours_residuals, happiness_residuals, r_partial = (
+        calculate_q3_partial_correlation(data)
+    )
+    data["hours_residuals"] = hours_residuals
+    data["happiness_residuals"] = happiness_residuals
+
+    fig = px.scatter(
+        data,
+        x="hours_residuals",
+        y="happiness_residuals",
+        hover_name="Country name",
+        labels={
+            "hours_residuals": "Resíduos das horas de trabalho",
+            "happiness_residuals": "Resíduos da felicidade"
+        },
+        title=(
+            f"Relação sem o efeito do PIB em {year} "
+            f"(r parcial = {r_partial:.3f})"
+        )
+    )
+    highlighted = data[data["Code"].isin(countries)]
+    if not highlighted.empty:
+        fig.add_trace(go.Scatter(
+            x=highlighted["hours_residuals"],
+            y=highlighted["happiness_residuals"],
+            mode="markers+text",
+            text=highlighted["Country name"],
+            textposition="top center",
+            name="Países selecionados",
+            marker=dict(color="#00E600", size=12, line=dict(color="black", width=1)),
+            hovertemplate=(
+                "<b>%{text}</b><br>Horas residuais: %{x:.2f}<br>"
+                "Felicidade residual: %{y:.2f}<extra></extra>"
+            )
+        ))
+    fig.add_hline(y=0, line_color="gray", line_width=1)
+    fig.add_vline(x=0, line_color="gray", line_width=1)
+    fig.update_layout(height=500)
+    return fig
+
+
+def create_correlation_trend_Q3(valid_data_Q3):
+    years = sorted(valid_data_Q3["year"].unique())
+    years_per_country = valid_data_Q3.groupby("Code")["year"].nunique()
+    common_codes = years_per_country[
+        years_per_country == len(years)
+    ].index
+    common_data = valid_data_Q3[
+        valid_data_Q3["Code"].isin(common_codes)
+    ]
+
+    rows = []
+    for year in years:
+        data_year = common_data[common_data["year"] == year]
+        hours_residuals, happiness_residuals, r_partial = (
+            calculate_q3_partial_correlation(data_year)
+        )
+        rows.append({
+            "year": year,
+            "r": data_year["Working hours per worker"].corr(
+                data_year["Ladder score"]
+            ),
+            "r_partial": r_partial
+        })
+
+    correlations = (
+        pd.DataFrame(rows)
+        .set_index("year")
+        .reindex(range(min(years), max(years) + 1))
+    )
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(
+        x=correlations.index,
+        y=correlations["r"],
+        mode="lines+markers",
+        name="Sem controlo do PIB"
+    ))
+    fig.add_trace(go.Scatter(
+        x=correlations.index,
+        y=correlations["r_partial"],
+        mode="lines+markers",
+        name="Com controlo do PIB"
+    ))
+    fig.add_hline(y=0, line_color="gray", line_width=1)
+    fig.update_layout(
+        title=(
+            "Correlação entre horas de trabalho e felicidade "
+            "(mesmos países em todos os anos)"
+        ),
+        xaxis_title="Ano",
+        yaxis_title="r de Pearson",
+        height=450,
+        hovermode="x unified"
+    )
+    return fig
+
+
+# ============================================================
+# Q4 — Perfis de países
+# ============================================================
+
+def cluster_countries(data, k=4, year=None, seed=42):
+    """Agrupar os países por PIB, horas de trabalho e felicidade."""
+    if year is None:
+        year = data["year"].max()
+    features = [
+        "gdp_per_capita",
+        "Working hours per worker",
+        "Ladder score"
+    ]
+    countries = data[data["year"] == year].dropna(
+        subset=features
+    ).copy()
+    countries = countries[countries["gdp_per_capita"] > 0].copy()
+    if len(countries) < k:
+        raise ValueError(f"A Q4 precisa de pelo menos {k} países válidos.")
+    countries["log_gdp"] = np.log10(countries["gdp_per_capita"])
+    scaled_features = countries[
+        ["log_gdp", "Working hours per worker", "Ladder score"]
+    ]
+    countries[Q4_PROFILE_COLUMNS] = StandardScaler().fit_transform(
+        scaled_features
+    )
+    model = KMeans(n_clusters=k, n_init=10, random_state=seed)
+    countries["cluster"] = model.fit_predict(
+        countries[Q4_PROFILE_COLUMNS]
+    )
+
+    if k == 4:
+        gdp_order = (
+            countries.groupby("cluster")["gdp_per_capita"]
+            .median()
+            .sort_values()
+            .index
+        )
+        group_names = {
+            cluster: f"Grupo {position}"
+            for position, cluster in enumerate(gdp_order, start=1)
+        }
+        countries["cluster"] = countries["cluster"].map(group_names)
+        countries["cluster"] = pd.Categorical(
+            countries["cluster"],
+            categories=[f"Grupo {i}" for i in range(1, 5)],
+            ordered=True
+        )
+
+    summary = countries.groupby("cluster", observed=True).agg(
+        países=("Country name", "count"),
+        pib_per_capita_mediano=("gdp_per_capita", "median"),
+        média_horas_trabalho=("Working hours per worker", "mean"),
+        média_felicidade=("Ladder score", "mean")
+    ).round(1)
+    return countries, summary
+
+
+def prepare_cluster_profiles(groups_Q4, summary_Q4):
+    """Calcular os perfis normalizados e os tamanhos dos grupos da Q4."""
+    profiles = groups_Q4.groupby(
+        "cluster", observed=True
+    )[Q4_PROFILE_COLUMNS].mean()
+    profiles.columns = [
+        "PIB per capita (log)",
+        "Horas de trabalho",
+        "Felicidade"
+    ]
+    profiles.index = [
+        f"{group} ({int(summary_Q4.loc[group, 'países'])} países)"
+        for group in profiles.index
+    ]
+    return profiles
+
+
+def create_cluster_scatter(groups_Q4, year, countries=()):
+    fig = px.scatter(
+        groups_Q4.sort_values("cluster"),
+        x="Working hours per worker",
+        y="Ladder score",
+        color="cluster",
+        hover_name="Country name",
+        hover_data={"gdp_per_capita": ":,.0f"},
+        labels={
+            "Working hours per worker": "Horas de trabalho por trabalhador (horas/ano)",
+            "Ladder score": "Pontuação de felicidade (0 a 10)",
+            "gdp_per_capita": "PIB per capita (US$)",
+            "cluster": "Grupo"
+        },
+        title=f"Perfis de países em {year} (k = 4)"
+    )
+    fig.update_traces(marker_size=9)
+    highlighted = groups_Q4[groups_Q4["Code"].isin(countries)]
+    if not highlighted.empty:
+        fig.add_trace(go.Scatter(
+            x=highlighted["Working hours per worker"],
+            y=highlighted["Ladder score"],
+            mode="markers",
+            text=highlighted["Country name"],
+            name="Países selecionados",
+            marker=dict(
+                color="#00E600",
+                size=13,
+                line=dict(color="black", width=1)
+            ),
+            hovertemplate=(
+                "<b>%{text}</b><br>Horas: %{x:,.0f}<br>"
+                "Felicidade: %{y:.2f}<extra></extra>"
+            )
+        ))
+    fig.update_yaxes(range=[0, 10])
+    fig.update_layout(height=500)
+    return fig
+
+
+def create_cluster_profiles(groups_Q4, summary_Q4, year):
+    profiles = prepare_cluster_profiles(groups_Q4, summary_Q4)
+    fig = go.Figure(go.Heatmap(
+        z=profiles.values,
+        x=profiles.columns,
+        y=profiles.index,
+        colorscale="RdBu",
+        zmin=-1.5,
+        zmax=1.5,
+        zmid=0,
+        text=np.round(profiles.values, 2),
+        texttemplate="%{text:.2f}",
+        colorbar=dict(title="Desvios padrão")
+    ))
+    fig.update_layout(
+        title=f"Perfil médio de cada grupo em {year}",
+        height=350
+    )
+    return fig
+
+
+# ============================================================
+# Q5 — Portugal em perspetiva
+# ============================================================
+
+Q5_METRICS = [
+    "Ladder score",
+    "gdp_index",
+    "Working hours per worker"
+]
+Q5_REGION_COLORS = {
+    "África": "brown",
+    "Ásia": "green",
+    "Europa": "blue",
+    "América do Norte": "purple",
+    "Oceânia": "cyan",
+    "América do Sul": "olive"
+}
+
+
+def q5_labels(first_year):
+    return [
+        "Pontuação de felicidade (0 a 10)",
+        f"PIB per capita (índice, {first_year} = 100)",
+        "Horas de trabalho por trabalhador (horas/ano)"
+    ]
+
+
+def prepare_q5_analysis_data(combined_datasets):
+    """Preparar a população válida e a coorte completa da Q5."""
+    columns = [
+        "Country name",
+        "Code",
+        "year",
+        "Ladder score",
+        "lowerwhisker",
+        "upperwhisker",
+        "gdp_per_capita",
+        "Working hours per worker",
+        "World region according to OWID"
+    ]
+    data = combined_datasets[columns].copy()
+    data = data.rename(
+        columns={"World region according to OWID": "region"}
+    )
+    data["region"] = data["region"].replace({
+        "Africa": "África",
+        "Asia": "Ásia",
+        "Europe": "Europa",
+        "North America": "América do Norte",
+        "Oceania": "Oceânia",
+        "South America": "América do Sul"
+    })
+    first_whisker_year = data.dropna(
+        subset=["lowerwhisker", "upperwhisker"]
+    )["year"].min()
+    data = data.dropna(subset=[
+        "Code",
+        "year",
+        "Ladder score",
+        "gdp_per_capita",
+        "Working hours per worker"
+    ])
+    data = data[
+        (data["Working hours per worker"] > 0)
+        & (data["Ladder score"] > 0)
+        & (data["gdp_per_capita"] > 0)
+    ].copy()
+
+    number_of_years = data["year"].nunique()
+    years_per_country = data.groupby("Country name")["year"].nunique()
+    balanced = data[
+        data["Country name"].isin(years_per_country[
+            years_per_country == number_of_years
+        ].index)
+    ].copy()
+    first_year = balanced["year"].min()
+    base_gdp = (
+        balanced[balanced["year"] == first_year][
+            ["Country name", "gdp_per_capita"]
+        ]
+        .rename(columns={"gdp_per_capita": "gdp_first_year"})
+    )
+    balanced = balanced.merge(
+        base_gdp,
+        on="Country name",
+        validate="many_to_one"
+    )
+    balanced["gdp_index"] = (
+        balanced["gdp_per_capita"] / balanced["gdp_first_year"] * 100
+    )
+    return data, balanced, first_whisker_year
+
+
+def prepare_data_Q5(combined_datasets):
+    """Preparar os países com cobertura anual completa para a Q5."""
+    _, balanced, _ = prepare_q5_analysis_data(combined_datasets)
+    return balanced
+
+
+def prepare_q5_trend_series(data_Q5):
+    """Calcular as séries anuais usadas nos gráficos temporais da Q5."""
+    years = list(
+        range(int(data_Q5["year"].min()), int(data_Q5["year"].max()) + 1)
+    )
+    portugal = data_Q5[data_Q5["Country name"] == "Portugal"]
+    spain = data_Q5[data_Q5["Country name"] == "Spain"]
+    others = data_Q5[data_Q5["Country name"] != "Portugal"]
+    europe = others[others["region"] == "Europa"]
+    return {
+        "years": years,
+        "portugal": portugal,
+        "spain": spain,
+        "others": others,
+        "europe": europe,
+        "portugal_by_year": portugal.set_index("year")[Q5_METRICS].reindex(years),
+        "spain_by_year": spain.set_index("year")[Q5_METRICS].reindex(years),
+        "europe_median": europe.groupby("year")[Q5_METRICS].median().reindex(years),
+        "europe_p25": europe.groupby("year")[Q5_METRICS].quantile(0.25).reindex(years),
+        "europe_p75": europe.groupby("year")[Q5_METRICS].quantile(0.75).reindex(years),
+        "world_median": others.groupby("year")[Q5_METRICS].median().reindex(years),
+        "europe_count": europe["Country name"].nunique(),
+        "world_count": others["Country name"].nunique()
+    }
+
+
+def prepare_q5_slope_data(data_Q5):
+    """Calcular as medianas continentais para o primeiro e último ano."""
+    first_year = data_Q5["year"].min()
+    last_year = data_Q5["year"].max()
+    others = data_Q5[data_Q5["Country name"] != "Portugal"]
+    first_and_last = others[others["year"].isin([first_year, last_year])]
+    regions = (
+        first_and_last.groupby(["region", "year"])[Q5_METRICS]
+        .median()
+        .reset_index()
+    )
+    portugal = data_Q5[
+        (data_Q5["Country name"] == "Portugal")
+        & data_Q5["year"].isin([first_year, last_year])
+    ]
+    region_counts = others.groupby("region")["Country name"].nunique()
+    return first_year, last_year, regions, portugal, region_counts
+
+
+def create_q5_trends(data_Q5, countries=()):
+    series = prepare_q5_trend_series(data_Q5)
+    years = series["years"]
+    portugal = series["portugal"]
+    spain = series["spain"]
+    europe_median = series["europe_median"]
+    europe_p25 = series["europe_p25"]
+    europe_p75 = series["europe_p75"]
+    world_median = series["world_median"]
+    europe_count = series["europe_count"]
+    world_count = series["world_count"]
+    labels = q5_labels(years[0])
+
+    fig = make_subplots(
+        rows=3,
+        cols=1,
+        shared_xaxes=True,
+        subplot_titles=labels,
+        vertical_spacing=0.12
+    )
+    selected_codes = [
+        code for code in countries
+        if code not in portugal["Code"].values
+        and code not in spain["Code"].values
+    ]
+    selected_data = data_Q5[data_Q5["Code"].isin(selected_codes)]
+
+    for row, metric in enumerate(Q5_METRICS, start=1):
+        fig.add_trace(go.Scatter(
+            x=years,
+            y=europe_p25[metric],
+            mode="lines",
+            line=dict(width=0),
+            showlegend=False,
+            hoverinfo="skip"
+        ), row=row, col=1)
+        fig.add_trace(go.Scatter(
+            x=years,
+            y=europe_p75[metric],
+            mode="lines",
+            line=dict(width=0),
+            fill="tonexty",
+            fillcolor="rgba(76, 120, 168, 0.15)",
+            name="Europa: 50% central",
+            showlegend=(row == 1)
+        ), row=row, col=1)
+
+        for frame, original_frame, name, color, width in [
+            (series["portugal_by_year"], portugal, "Portugal", "red", 3),
+            (series["spain_by_year"], spain, "Espanha", "orange", 2),
+        ]:
+            values = frame[metric]
+            trace = go.Scatter(
+                x=years,
+                y=values,
+                mode="lines+markers",
+                name=name,
+                legendgroup=name,
+                line=dict(color=color, width=width),
+                showlegend=(row == 1)
+            )
+            if metric == "Ladder score":
+                whiskers = original_frame.set_index("year").reindex(years)
+                trace.error_y = dict(
+                    type="data",
+                    symmetric=False,
+                    array=(whiskers["upperwhisker"] - values).clip(lower=0),
+                    arrayminus=(values - whiskers["lowerwhisker"]).clip(lower=0),
+                    visible=True,
+                    color="black",
+                    thickness=1.5
+                )
+            fig.add_trace(trace, row=row, col=1)
+
+        for frame, name, color in [
+            (europe_median, f"Europa (mediana de {europe_count})", "blue"),
+            (world_median, f"Mundo (mediana de {world_count})", "dimgray")
+        ]:
+            fig.add_trace(go.Scatter(
+                x=years,
+                y=frame[metric],
+                mode="lines+markers",
+                name=name,
+                legendgroup=name,
+                showlegend=(row == 1),
+                line=dict(color=color)
+            ), row=row, col=1)
+
+        for _, selected in selected_data.groupby("Code"):
+            country_name = selected["Country name"].iloc[0]
+            fig.add_trace(go.Scatter(
+                x=years,
+                y=selected.set_index("year")[metric].reindex(years),
+                mode="lines+markers",
+                name=country_name,
+                legendgroup=country_name,
+                showlegend=(row == 1),
+                line=dict(color="#00A000", width=2)
+            ), row=row, col=1)
+
+        fig.add_vline(
+            x=2020,
+            line_dash="dash",
+            line_color="gray",
+            row=row,
+            col=1
+        )
+        fig.add_vrect(
+            x0=2012,
+            x1=2014,
+            fillcolor="gray",
+            opacity=0.1,
+            line_width=0,
+            row=row,
+            col=1
+        )
+        fig.update_yaxes(title_text=labels[row - 1], row=row, col=1)
+
+    fig.update_xaxes(title_text="Ano", tickmode="linear", dtick=1, row=3, col=1)
+    fig.update_layout(
+        title="Portugal, Espanha, Europa e Mundo ao longo do tempo",
+        height=950,
+        hovermode="x unified"
+    )
+    return fig
+
+
+def create_q5_slope(data_Q5, countries=()):
+    first_year, last_year, region_values, portugal, _ = prepare_q5_slope_data(
+        data_Q5
+    )
+    selected_codes = [
+        code for code in countries
+        if code not in data_Q5.loc[
+            data_Q5["Country name"].isin(["Portugal", "Spain"]), "Code"
+        ].values
+    ]
+    selected_data = data_Q5[
+        data_Q5["Code"].isin(selected_codes)
+        & data_Q5["year"].isin([first_year, last_year])
+    ]
+
+    fig = make_subplots(
+        rows=1,
+        cols=3,
+        subplot_titles=q5_labels(first_year)
+    )
+    for column, metric in enumerate(Q5_METRICS, start=1):
+        for region, color in Q5_REGION_COLORS.items():
+            values = region_values[region_values["region"] == region].set_index(
+                "year"
+            )[metric]
+            if first_year not in values.index or last_year not in values.index:
+                continue
+            fig.add_trace(go.Scatter(
+                x=[first_year, last_year],
+                y=[values[first_year], values[last_year]],
+                mode="lines+markers",
+                name=region,
+                legendgroup=region,
+                showlegend=(column == 1),
+                line=dict(color=color)
+            ), row=1, col=column)
+
+        portugal_values = portugal.set_index("year")[metric]
+        fig.add_trace(go.Scatter(
+            x=[first_year, last_year],
+            y=[portugal_values.loc[first_year], portugal_values.loc[last_year]],
+            mode="lines+markers",
+            name="Portugal",
+            legendgroup="Portugal",
+            showlegend=(column == 1),
+            line=dict(color="red", width=3)
+        ), row=1, col=column)
+
+        for _, selected in selected_data.groupby("Code"):
+            if len(selected) != 2:
+                continue
+            country_name = selected["Country name"].iloc[0]
+            values = selected.set_index("year")[metric]
+            fig.add_trace(go.Scatter(
+                x=[first_year, last_year],
+                y=[values.loc[first_year], values.loc[last_year]],
+                mode="lines+markers",
+                name=country_name,
+                legendgroup=country_name,
+                showlegend=(column == 1),
+                line=dict(color="#00A000", width=2)
+            ), row=1, col=column)
+        fig.update_xaxes(
+            tickvals=[first_year, last_year],
+            range=[first_year - 1, last_year + 1],
+            row=1,
+            col=column
+        )
+    fig.update_layout(
+        title="Evolução por continente: primeiro e último ano",
+        height=500
+    )
+    return fig
+
+
+def create_q5_key_year_table(data_Q5):
+    first_year = int(data_Q5["year"].min())
+    last_year = int(data_Q5["year"].max())
+    series = prepare_q5_trend_series(data_Q5)
+    labels = q5_labels(first_year)
+    key_years = list(dict.fromkeys(
+        year for year in [first_year, 2019, 2020, last_year]
+        if first_year <= year <= last_year
+    ))
+    rows = []
+    for metric, label in zip(Q5_METRICS, labels):
+        for year in key_years:
+            row = {
+                "Indicador": label,
+                "Ano": year,
+                "Portugal": series["portugal_by_year"].loc[year, metric],
+                "Espanha": series["spain_by_year"].loc[year, metric],
+                "Europa": series["europe_median"].loc[year, metric],
+                "Mundo": series["world_median"].loc[year, metric]
+            }
+            rows.append(row)
+    return pd.DataFrame(rows).round(2)

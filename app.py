@@ -14,7 +14,19 @@ from helpers import (
     create_happiness_map,
     create_happiness_timeline,
     prepare_data_Q2,
-    create_scatter_Q2
+    create_scatter_Q2,
+    prepare_data_Q3,
+    create_scatter_Q3,
+    create_scatter_Q3_groups,
+    create_partial_correlation_Q3,
+    create_correlation_trend_Q3,
+    cluster_countries,
+    create_cluster_scatter,
+    create_cluster_profiles,
+    prepare_data_Q5,
+    create_q5_trends,
+    create_q5_slope,
+    create_q5_key_year_table
 )
 
 
@@ -197,7 +209,7 @@ st.title("Trabalhar mais, ser mais feliz?")
 
 st.caption(
     "Felicidade, riqueza e horas de trabalho "
-    "nos países do mundo entre 2011 e 2023"
+    "nos países do mundo entre 2011 e 2024"
 )
 
 # ========================================
@@ -526,14 +538,164 @@ with tab_Q2:
             "Os países selecionados são destacados a verde."
         )
 
+# ============================================================
+# Q3 — Relação entre horas de trabalho e felicidade
+# ============================================================
+with tab_Q3:
 
+    st.divider()
+    st.header("Q3 — Trabalho e felicidade")
+    st.markdown(
+        "**Os países onde se trabalha mais horas são menos felizes? "
+        "Essa relação mantém-se quando comparamos países com PIB "
+        "per capita parecido? E como mudou ao longo do tempo?**"
+    )
 
+    @st.cache_data
+    def cached_data_Q3(combined_datasets):
+        return prepare_data_Q3(combined_datasets)
 
+    valid_data_Q3 = cached_data_Q3(combined_datasets)
+    years_Q3 = sorted(valid_data_Q3["year"].unique())
 
+    year_Q3 = st.selectbox(
+        "Ano de análise da Q3",
+        options=years_Q3,
+        index=len(years_Q3) - 1,
+        key="q3_year"
+    )
 
+    st.plotly_chart(
+        create_scatter_Q3(
+            valid_data_Q3,
+            year_Q3,
+            selected_countries
+        ),
+        width="stretch",
+        key="q3_scatter"
+    )
+    st.plotly_chart(
+        create_scatter_Q3_groups(
+            valid_data_Q3,
+            year_Q3,
+            selected_countries
+        ),
+        width="stretch",
+        key="q3_gdp_groups"
+    )
+    st.plotly_chart(
+        create_partial_correlation_Q3(
+            valid_data_Q3,
+            year_Q3,
+            selected_countries
+        ),
+        width="stretch",
+        key="q3_partial_correlation"
+    )
+    st.plotly_chart(
+        create_correlation_trend_Q3(valid_data_Q3),
+        width="stretch",
+        key="q3_correlation_trend"
+    )
+    st.caption(
+        "Os três primeiros gráficos mostram o ano selecionado. "
+        "A evolução anual compara os mesmos países com dados em todos "
+        "os anos; o intervalo de 2013 fica vazio por não haver dados "
+        "de felicidade nesse ano."
+    )
 
+# ============================================================
+# Q4 — Perfis de países
+# ============================================================
+with tab_Q4:
 
+    st.divider()
+    st.header("Q4 — Perfis de países")
+    st.markdown(
+        "**Que grupos de países parecidos aparecem quando olhamos "
+        "em conjunto para as horas de trabalho, a felicidade e o PIB?**"
+    )
 
+    @st.cache_data
+    def cached_clusters_Q4(valid_data, year):
+        return cluster_countries(valid_data, k=4, year=year)
+
+    year_Q4 = int(valid_data_Q3["year"].max())
+    groups_Q4, cluster_summary_Q4 = cached_clusters_Q4(
+        valid_data_Q3,
+        year_Q4
+    )
+
+    st.caption(
+        f"Grupos calculados para {year_Q4}, com k=4. "
+        "Os países selecionados são destacados a verde."
+    )
+    st.plotly_chart(
+        create_cluster_scatter(
+            groups_Q4,
+            year_Q4,
+            selected_countries
+        ),
+        width="stretch",
+        key="q4_scatter"
+    )
+    left_Q4, right_Q4 = st.columns(2)
+    with left_Q4:
+        st.plotly_chart(
+            create_cluster_profiles(
+                groups_Q4,
+                cluster_summary_Q4,
+                year_Q4
+            ),
+            width="stretch",
+            key="q4_profiles"
+        )
+    with right_Q4:
+        st.subheader("Resumo dos grupos")
+        st.dataframe(
+            cluster_summary_Q4,
+            width="stretch"
+        )
+
+# ============================================================
+# Q5 — Portugal em perspetiva
+# ============================================================
+with tab_Q5:
+
+    st.divider()
+    st.header("Q5 — Portugal em perspetiva")
+    st.markdown(
+        "**Como mudaram a felicidade, o PIB per capita e as horas "
+        "de trabalho em Portugal, e como se compara com Espanha, "
+        "a Europa e o Mundo?**"
+    )
+
+    @st.cache_data
+    def cached_data_Q5(combined_datasets):
+        return prepare_data_Q5(combined_datasets)
+
+    valid_data_Q5 = cached_data_Q5(combined_datasets)
+    st.plotly_chart(
+        create_q5_trends(valid_data_Q5, selected_countries),
+        width="stretch",
+        key="q5_trends"
+    )
+    st.plotly_chart(
+        create_q5_slope(valid_data_Q5, selected_countries),
+        width="stretch",
+        key="q5_slope"
+    )
+    st.subheader("Anos-chave")
+    st.dataframe(
+        create_q5_key_year_table(valid_data_Q5),
+        width="stretch",
+        hide_index=True
+    )
+    st.caption(
+        "O índice do PIB usa o primeiro ano como base 100. "
+        "As linhas dos países selecionados são acrescentadas aos "
+        "gráficos temporais quando têm dados em todos os anos."
+    )
 
 
 
