@@ -201,10 +201,16 @@ with st.sidebar:
 
     # Explicar o efeito da seleção nas visualizações.
 
+    
     st.caption(
-        "A seleção permite destacar os países sem alterar "
-        "a população utilizada nas análises globais."
-    )
+    "A seleção permite destacar os países sem alterar "
+    "a população utilizada nas análises globais. "
+    "Cada pergunta utiliza as variáveis e os critérios de "
+    "cobertura temporal adequados aos seus objetivos, "
+    "evitando a exclusão desnecessária de dados. "
+    "Por isso, alguns países selecionados podem não "
+    "aparecer em determinadas visualizações."
+    )   
 
 
 
@@ -344,7 +350,8 @@ with tab_Q1:
         if excluded_codes_Q1:
 
             st.warning(
-                "Países com observações insuficientes: "
+                "Países com observações insuficientes para calcular "
+                "a tendência no período selecionado: "
                 + ", ".join(
                     country_names.get(code, code)
                     for code in sorted(excluded_codes_Q1)
