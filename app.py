@@ -11,11 +11,14 @@ from helpers import (
     load_data,
     prepare_happiness_data,
     calculate_happiness_trends,
+    summarize_q1_trends,
     create_happiness_map,
     create_happiness_timeline,
     prepare_data_Q2,
+    calculate_q2_group_slopes,
     create_scatter_Q2,
     prepare_data_Q3,
+    calculate_q3_statistics,
     create_scatter_Q3,
     create_scatter_Q3_groups,
     create_partial_correlation_Q3,
@@ -23,6 +26,7 @@ from helpers import (
     cluster_countries,
     create_cluster_scatter,
     create_cluster_profiles,
+    calculate_cluster_stability,
     prepare_data_Q5,
     create_q5_trends,
     create_q5_slope,
@@ -209,7 +213,7 @@ st.title("Trabalhar mais, ser mais feliz?")
 
 st.caption(
     "Felicidade, riqueza e horas de trabalho "
-    "nos países do mundo entre 2011 e 2024"
+    "nos países do mundo: Q1 2011–2024; Q2–Q5 2011–2023"
 )
 
 # ========================================
@@ -240,9 +244,9 @@ with tab_Q1:
     # Apresentar a pergunta de investigação original do notebook.
 
     st.markdown(
-        "**As alterações nos níveis de felicidade apresentam "
-        "padrões de agrupamento geográfico, e os países da "
-        "mesma região apresentam padrões temporais semelhantes?**"
+        "**A felicidade subiu ou desceu mais em certas zonas do mundo? "
+        "E os países da mesma região evoluíram de forma parecida "
+        "ao longo dos anos?**"
     )
 
     # Explicar o objetivo das duas vistas complementares.
@@ -426,6 +430,38 @@ with tab_Q1:
                 "os seus padrões temporais."
             )
 
+        continent_summary, example_region, regional_examples = (
+            summarize_q1_trends(
+                trends_Q1,
+                global_country_options,
+                None if selected_continent == "Todos os continentes"
+                else selected_continent
+            )
+        )
+        st.subheader("Mediana das tendências por continente")
+        st.dataframe(
+            continent_summary,
+            width="stretch",
+            hide_index=True
+        )
+        if example_region is not None:
+            median_row = continent_summary[
+                continent_summary["Continent"] == example_region
+            ].iloc[0]
+            st.info(
+                f"No período selecionado, {example_region} tem uma "
+                f"mediana de {median_row['Mediana da tendência (pontos/ano)']:+.3f} "
+                "pontos de felicidade por ano. "
+                f"Exemplos próximos da mediana em {example_region}: "
+                + ", ".join(
+                    f"{row['País']} ({row['Tendência (pontos/ano)']:+.3f})"
+                    for _, row in regional_examples.iterrows()
+                )
+                + ". A tendência linear resume o período e pode esconder "
+                "oscilações anuais; só entram países com cobertura temporal "
+                "suficiente."
+            )
+
 # ============================================================
 # Q2 — Relação entre o PIB per capita e a felicidade
 # ============================================================
@@ -440,15 +476,15 @@ with tab_Q2:
     # Apresentar a pergunta de investigação original do notebook.
 
     st.markdown(
-        "**Os países mais ricos são mais felizes? "
-        "Existe um nível de PIB per capita a partir do qual "
-        "o aumento da riqueza deixa de estar associado a "
-        "um aumento significativo da felicidade?**"
+        "**Os países mais ricos são mais felizes? Existe um nível de "
+        "PIB per capita a partir do qual a felicidade quase não aumenta "
+        "com a riqueza?**"
     )
 
     st.caption(
         "Explore a relação entre o PIB per capita e a felicidade "
-        "e observe um possível padrão de retornos decrescentes."
+        "e compare o aumento associado por cada multiplicação do PIB "
+        "por dez."
     )
 
 
@@ -537,6 +573,28 @@ with tab_Q2:
             "A curva LOWESS representa a tendência global. "
             "Os países selecionados são destacados a verde."
         )
+        q2_slopes = calculate_q2_group_slopes(valid_data_Q2, year_Q2)
+        if not q2_slopes.empty:
+            poorest_slope = q2_slopes.iloc[0][
+                "Pontos por aumento de 10x no PIB"
+            ]
+            richest_slope = q2_slopes.iloc[-1][
+                "Pontos por aumento de 10x no PIB"
+            ]
+            st.info(
+                f"Em {year_Q2}, a felicidade aumenta cerca de "
+                f"{poorest_slope:.2f} pontos por cada aumento de dez vezes "
+                f"no PIB dos países do tercil mais pobre e "
+                f"{richest_slope:.2f} no mais rico. O achatamento da curva "
+                "em dólares não significa que o retorno por aumento "
+                "percentual seja necessariamente menor. São associações "
+                "entre países, não efeitos causais."
+            )
+            st.dataframe(
+                q2_slopes,
+                width="stretch",
+                hide_index=True
+            )
 
 # ============================================================
 # Q3 — Relação entre horas de trabalho e felicidade
@@ -547,8 +605,8 @@ with tab_Q3:
     st.header("Q3 — Trabalho e felicidade")
     st.markdown(
         "**Os países onde se trabalha mais horas são menos felizes? "
-        "Essa relação mantém-se quando comparamos países com PIB "
-        "per capita parecido? E como mudou ao longo do tempo?**"
+        "Essa relação mantém-se quando comparamos só países com um PIB "
+        "per capita parecido? E mudou entre 2011 e 2023?**"
     )
 
     @st.cache_data
@@ -597,11 +655,26 @@ with tab_Q3:
         width="stretch",
         key="q3_correlation_trend"
     )
+    q3_statistics = calculate_q3_statistics(
+        valid_data_Q3[valid_data_Q3["year"] == year_Q3]
+    )
     st.caption(
         "Os três primeiros gráficos mostram o ano selecionado. "
         "A evolução anual compara os mesmos países com dados em todos "
         "os anos; o intervalo de 2013 fica vazio por não haver dados "
         "de felicidade nesse ano."
+    )
+    st.info(
+        f"Em {year_Q3}, a correlação parcial controlando o logaritmo do PIB "
+        f"é r = {q3_statistics['partial_r']:.3f} "
+        f"(n = {q3_statistics['n']}, p = "
+        f"{q3_statistics['partial_p']:.3g}). Ao controlar também o "
+        f"continente, o coeficiente da felicidade é "
+        f"{q3_statistics['continent_adjusted_beta']:.1f} horas por ponto "
+        f"(p = {q3_statistics['continent_adjusted_p']:.3g}); os efeitos "
+        f"continentais, em conjunto, têm p = "
+        f"{q3_statistics['continent_p']:.3g}. A análise é observacional "
+        "e não permite concluir causalidade."
     )
 
 # ============================================================
@@ -612,23 +685,36 @@ with tab_Q4:
     st.divider()
     st.header("Q4 — Perfis de países")
     st.markdown(
-        "**Que grupos de países parecidos aparecem quando olhamos "
-        "em conjunto para as horas de trabalho, a felicidade e o PIB?**"
+        "**Que grupos de países parecidos aparecem em 2023 quando olhamos "
+        "ao mesmo tempo para as horas de trabalho, a felicidade e o PIB "
+        "per capita?**"
     )
 
     @st.cache_data
     def cached_clusters_Q4(valid_data, year):
         return cluster_countries(valid_data, k=4, year=year)
 
+    @st.cache_data
+    def cached_cluster_stability_Q4(valid_data, year):
+        return calculate_cluster_stability(valid_data, year=year)
+
     year_Q4 = int(valid_data_Q3["year"].max())
     groups_Q4, cluster_summary_Q4 = cached_clusters_Q4(
+        valid_data_Q3,
+        year_Q4
+    )
+    stability_Q4 = cached_cluster_stability_Q4(
         valid_data_Q3,
         year_Q4
     )
 
     st.caption(
         f"Grupos calculados para {year_Q4}, com k=4. "
-        "Os países selecionados são destacados a verde."
+        f"Os países selecionados são destacados. Em cinco seeds alternativas, "
+        f"o ARI face à seed 42 variou entre "
+        f"{stability_Q4['ARI vs. seed 42'].min():.3f} e "
+        f"{stability_Q4['ARI vs. seed 42'].max():.3f}; "
+        "ARI=1 indica atribuições idênticas."
     )
     st.plotly_chart(
         create_cluster_scatter(
@@ -639,23 +725,34 @@ with tab_Q4:
         width="stretch",
         key="q4_scatter"
     )
-    left_Q4, right_Q4 = st.columns(2)
-    with left_Q4:
-        st.plotly_chart(
-            create_cluster_profiles(
-                groups_Q4,
-                cluster_summary_Q4,
-                year_Q4
-            ),
-            width="stretch",
-            key="q4_profiles"
-        )
-    with right_Q4:
-        st.subheader("Resumo dos grupos")
-        st.dataframe(
+    st.plotly_chart(
+        create_cluster_profiles(
+            groups_Q4,
             cluster_summary_Q4,
-            width="stretch"
-        )
+            year_Q4
+        ),
+        width="stretch",
+        key="q4_profiles"
+    )
+    st.subheader("Resumo dos grupos")
+    st.dataframe(
+        cluster_summary_Q4.rename(columns={
+            "países": "Países",
+            "pib_per_capita_mediano": "PIB per capita mediano (US$)",
+            "média_horas_trabalho": "Horas anuais médias",
+            "média_felicidade": "Felicidade média"
+        }),
+        width="stretch",
+        hide_index=False
+    )
+    st.info(
+        "O grupo 1 reúne os países de menor PIB com menos horas e felicidade "
+        "baixa; o grupo 2 também é pobre, mas trabalha mais horas e tem "
+        "felicidade baixa. O grupo 3 concentra perfis intermédios, enquanto "
+        "o grupo 4 é o mais rico, trabalha menos horas e tem maior felicidade. "
+        "São perfis descritivos de k=4, não categorias naturais; a estabilidade "
+        "foi verificada apenas nas seeds testadas."
+    )
 
 # ============================================================
 # Q5 — Portugal em perspetiva
@@ -665,9 +762,10 @@ with tab_Q5:
     st.divider()
     st.header("Q5 — Portugal em perspetiva")
     st.markdown(
-        "**Como mudaram a felicidade, o PIB per capita e as horas "
-        "de trabalho em Portugal, e como se compara com Espanha, "
-        "a Europa e o Mundo?**"
+        "**Como mudaram a felicidade, o PIB per capita e as horas de "
+        "trabalho em Portugal entre 2011 e 2023? E como se compara "
+        "Portugal com Espanha, a Europa, os outros continentes e o resto "
+        "do mundo?**"
     )
 
     @st.cache_data
@@ -692,9 +790,16 @@ with tab_Q5:
         hide_index=True
     )
     st.caption(
-        "O índice do PIB usa o primeiro ano como base 100. "
+        "O índice do PIB usa PIB per capita em PPC, a preços constantes de "
+        "2021 (dólares internacionais), com o primeiro ano como base 100. "
         "As linhas dos países selecionados são acrescentadas aos "
         "gráficos temporais quando têm dados em todos os anos."
+    )
+    st.info(
+        "Portugal aumentou a felicidade e o PIB real per capita no período, "
+        "enquanto as horas anuais quase não mudaram. Por isso, o caso português "
+        "não testa a relação entre horas e felicidade encontrada na Q3. "
+        "A comparação descreve um país e não permite inferir causalidade."
     )
 
 
