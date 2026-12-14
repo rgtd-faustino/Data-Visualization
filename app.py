@@ -736,7 +736,7 @@ with tab_Q4:
     )
     st.subheader("Resumo dos grupos")
     st.dataframe(
-        cluster_summary_Q4.rename(columns={
+        cluster_summary_Q4.rename_axis("Grupo").rename(columns={
             "países": "Países",
             "pib_per_capita_mediano": "PIB per capita mediano (US$)",
             "média_horas_trabalho": "Horas anuais médias",
@@ -785,7 +785,7 @@ with tab_Q5:
     )
     st.subheader("Anos-chave")
     st.dataframe(
-        create_q5_key_year_table(valid_data_Q5),
+        create_q5_key_year_table(valid_data_Q5), height="content",
         width="stretch",
         hide_index=True
     )

@@ -19,67 +19,6 @@ import statsmodels.api as sm
 BASE_DIR = Path(__file__).resolve().parent
 DATASETS_DIR = BASE_DIR / "Datasets"
 
-
-# ----------------------------------------
-# Configuração dos indicadores
-
-
-#A utilização de configurações globais permite centralizar os nomes das colunas, os títulos dos indicadores, as unidades, os formatos numéricos e os intervalos das escalas.
-
-#Desta forma, nas funções de visualização das questões Q1 a Q5, podemos reutilizar estas configurações, em vez de definir os mesmos parâmetros repetidamente.
-
-
-# ----------------------------------------
-
-# Definir as colunas, unidades e formatos numéricos
-# dos indicadores utilizados no dashboard.
-#
-# column: nome da coluna no dataset
-# label: designação apresentada nas visualizações
-# format: formato numérico dos valores
-# range: limites fixos da escala cromática, quando aplicável
-
-INDICATORS = {
-
-    "Happiness": {
-        "column": "Ladder score",
-        "label": "Happiness score",
-        "format": ".2f",
-        "range": [0, 10]
-    },
-
-    "GDP per capita": {
-        "column": "gdp_per_capita",
-        "label": "GDP per capita (current US$)",
-        "format": "$,.0f",
-        "range": None
-    },
-
-    "Working hours": {
-        "column": "Working hours per worker",
-        "label": "Annual working hours per worker",
-        "format": ",.0f",
-        "range": None
-    }
-}
-
-
-# ----------------------------------------
-# Códigos geográficos
-# ----------------------------------------
-
-# Obter os códigos ISO de três letras reconhecidos
-# pela biblioteca country_converter.
-#
-# Esta lista permite excluir agregados estatísticos,
-# como World, European Union e High income, que estão
-# presentes em alguns dos datasets.
-
-COUNTRY_CODES = set(
-    coco.CountryConverter().data["ISO3"].dropna()
-)
-
-
 def load_data():
 
 
